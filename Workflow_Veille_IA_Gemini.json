@@ -1,0 +1,286 @@
+{
+  "name": "Veille IA - Actualités les plus importantes",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "v1",
+      "name": "Chaque matin 8h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        100
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "v2",
+      "name": "Test manuel",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== PARAMETRES A MODIFIER ICI =====\n// Pour ajouter une source : ajoutez son URL de flux RSS dans la liste.\nconst SOURCES = [\n  'https://openai.com/news/rss.xml',\n  'https://deepmind.google/blog/rss.xml',\n  'https://blog.google/technology/ai/rss/',\n  'https://huggingface.co/blog/feed.xml',\n  'https://techcrunch.com/category/artificial-intelligence/feed/',\n  'https://www.theverge.com/rss/ai-artificial-intelligence/index.xml',\n  'https://www.technologyreview.com/topic/artificial-intelligence/feed',\n  'https://venturebeat.com/category/ai/feed/',\n  'https://blogs.nvidia.com/feed/',\n  'https://arstechnica.com/ai/feed/',\n  'https://www.wired.com/feed/tag/ai/latest/rss',\n  'https://the-decoder.com/feed/',\n];\nreturn SOURCES.map(url => ({ json: { url } }));\n"
+      },
+      "id": "v3",
+      "name": "Liste des sources",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {}
+      },
+      "id": "v4",
+      "name": "Lire les flux RSS",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        480,
+        200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== PARAMETRES =====\nconst HEURES = 72;          // fenetre de recherche (48 h couvre le week-end)\nconst TOP_N = 20;           // nombre d'actualites a garder\nconst MAX_CANDIDATS = 100;   // nombre maximum d'articles envoyes a Claude\n\nconst NOMS = [\n  ['deepmind.google', 'Google DeepMind'], ['blog.google', 'Google'], ['openai.com', 'OpenAI'],\n  ['huggingface.co', 'Hugging Face'], ['techcrunch.com', 'TechCrunch'], ['theverge.com', 'The Verge'],\n  ['technologyreview.com', 'MIT Technology Review'], ['venturebeat.com', 'VentureBeat'],\n  ['anthropic.com', 'Anthropic'], ['blogs.nvidia.com', 'NVIDIA'], ['the-decoder.com', 'The Decoder'], ['wired.com', 'Wired'], ['arstechnica.com', 'Ars Technica'],\n];\nconst source = link => { const m = String(link).match(/^https?:\\/\\/([^\\/?#]+)/i); if (!m) return 'Inconnue'; const h = m[1].replace(/^www\\./, '').toLowerCase(); const n = NOMS.find(x => h === x[0] || h.endsWith('.' + x[0])); return n ? n[1] : h; };\nconst nettoie = s => String(s || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/\\s+/g, ' ').trim();\n\nconst limite = Date.now() - HEURES * 3600 * 1000;\nconst vus = new Set();\nlet arts = [];\nfor (const it of items) {\n  const j = it.json;\n  const link = j.link || j.guid || '';\n  const titre = nettoie(j.title);\n  const d = new Date(j.isoDate || j.pubDate || 0);\n  if (!titre || !link || isNaN(d) || d.getTime() < limite) continue;\n  const cle = link.split('?')[0].replace(/\\/$/, '').toLowerCase();\n  const cle2 = titre.toLowerCase().replace(/[^a-z0-9]/g, '');\n  if (vus.has(cle) || vus.has(cle2)) continue;\n  vus.add(cle); vus.add(cle2);\n  arts.push({ date: d.toISOString(), source: source(link), titre, lien: link, extrait: nettoie(j.contentSnippet || j.content || j.summary).slice(0, 260) });\n}\narts.sort((a, b) => b.date.localeCompare(a.date));\narts = arts.slice(0, MAX_CANDIDATS).map((a, i) => ({ id: i + 1, ...a }));\nif (!arts.length) return [{ json: { vide: true, candidats: [], body: '' } }];\n\nconst liste = arts.map(a => `[${a.id}] ${a.source} | ${a.date.slice(0, 10)} | ${a.titre} | ${a.extrait}`).join('\\n');\nconst prompt = `Tu es analyste veille IA. Voici ${arts.length} articles récents (id | source | date | titre | extrait).\\n\\n${liste}\\n\\nChoisis exactement ${TOP_N} actualités parmi les plus importantes (moins seulement s'il n'y a pas assez d'articles pertinents) pour un professionnel de la finance et de l'audit qui suit l'IA (nouveaux modèles, produits majeurs, régulation, sécurité, investissements, recherche à fort impact). Évite les doublons (un même sujet = une seule entrée, la meilleure source). Réponds UNIQUEMENT par un tableau JSON, sans texte autour, de la forme :\\n[{\"id\":12,\"importance\":5,\"categorie\":\"Modèles|Produits|Recherche|Régulation|Business|Sécurité|Open source|Autre\",\"resume\":\"1 à 2 phrases en français, factuelles, sans rien inventer\",\"pourquoi\":\"1 phrase en français : pourquoi c'est important\"}]\\nRègles : importance de 1 à 5 ; n'utilise que les informations des titres et extraits fournis ; ne fabrique aucun chiffre.`;\nconst body = JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 8000, responseMimeType: 'application/json' } });\nreturn [{ json: { vide: false, candidats: arts, body } }];\n"
+      },
+      "id": "v5",
+      "name": "Filtrer et dédoublonner",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.vide }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "v6",
+      "name": "Des articles ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {}
+      },
+      "id": "v7",
+      "name": "Gemini - classer par importance",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        100
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Gemini API key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Assemble la reponse de Claude avec les articles d'origine : une ligne par actualite\nconst cand = $('Filtrer et dédoublonner').first().json.candidats || [];\nconst parts = ((((($json.candidates || [])[0] || {}).content || {}).parts) || []);\nconst texte = parts.map(p => p.text || '').join('');\nlet choix = [];\ntry {\n  const a = texte.indexOf('['), b = texte.lastIndexOf(']');\n  choix = JSON.parse(texte.slice(a, b + 1));\n} catch (e) { choix = []; }\nconst parId = Object.fromEntries(cand.map(c => [c.id, c]));\nconst fmt = iso => new Date(iso).toLocaleString('fr-FR', { timeZone: 'Europe/Paris', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });\nlet rows = choix.filter(c => parId[c.id]).map(c => {\n  const a = parId[c.id];\n  return { 'Date': fmt(a.date), 'Source': a.source, 'Titre': a.titre, 'Catégorie': c.categorie || 'Autre', 'Importance': Number(c.importance) || 0,\n    'Résumé': c.resume || '', 'Pourquoi important': c.pourquoi || '', 'Lien': a.lien, _t: a.date };\n});\nif (!rows.length) { // secours si Claude n'a pas repondu correctement : les plus recents\n  rows = cand.slice(0, 10).map(a => ({ 'Date': fmt(a.date), 'Source': a.source, 'Titre': a.titre, 'Catégorie': '', 'Importance': 0, 'Résumé': a.extrait, 'Pourquoi important': '', 'Lien': a.lien, _t: a.date }));\n}\nrows.sort((x, y) => y['Importance'] - x['Importance'] || y._t.localeCompare(x._t));\nreturn rows.map(({ _t, ...r }) => ({ json: r }));\n"
+      },
+      "id": "v8",
+      "name": "Assembler le résultat",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Veille IA"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": null,
+          "matchingColumns": [
+            "Lien"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "v9",
+      "name": "Google Sheets - Veille IA",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1680,
+        100
+      ]
+    }
+  ],
+  "connections": {
+    "Chaque matin 8h": {
+      "main": [
+        [
+          {
+            "node": "Liste des sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Test manuel": {
+      "main": [
+        [
+          {
+            "node": "Liste des sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Liste des sources": {
+      "main": [
+        [
+          {
+            "node": "Lire les flux RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire les flux RSS": {
+      "main": [
+        [
+          {
+            "node": "Filtrer et dédoublonner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filtrer et dédoublonner": {
+      "main": [
+        [
+          {
+            "node": "Des articles ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Des articles ?": {
+      "main": [
+        [
+          {
+            "node": "Gemini - classer par importance",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Gemini - classer par importance": {
+      "main": [
+        [
+          {
+            "node": "Assembler le résultat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assembler le résultat": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets - Veille IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Paris"
+  }
+}
